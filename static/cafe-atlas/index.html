@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#eef0e5">
+  <title>Café Atlas</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="site-header shell">
+    <a class="home-link" href="../">← Ahmet Semi Asarkaya</a>
+    <button id="lock" class="quiet-button" type="button" hidden>Lock atlas</button>
+  </header>
+
+  <main class="shell layout" id="layout">
+    <section class="intro" aria-labelledby="title">
+      <h1 id="title" tabindex="-1">Café Atlas<span>.</span></h1>
+      <p>Coffee, bubble tea, and matcha stops I’ve visited.</p>
+      <form id="gate">
+        <label for="password">Atlas password</label>
+        <div class="password-row">
+          <input id="password" type="password" autocomplete="current-password" required>
+          <button class="primary-button" type="submit">Unlock</button>
+        </div>
+        <p id="gate-message" role="status"></p>
+      </form>
+      <noscript>JavaScript is needed to unlock the atlas and explore the map.</noscript>
+    </section>
+
+    <section class="map-card" aria-label="Map of visits">
+      <div class="map-top">
+        <span id="map-title">World map</span>
+        <button id="reset" class="map-reset" type="button" hidden>Back to world</button>
+      </div>
+      <div class="map-frame">
+        <svg id="map" viewBox="0 3 360 148" aria-label="World map">
+          <g id="grid" aria-hidden="true"></g>
+          <g id="countries"></g>
+          <g id="regions"></g>
+          <g id="markers"></g>
+        </svg>
+      </div>
+      <div class="map-footer">
+        <div class="legend" id="legend" hidden>
+          <span><i class="swatch country"></i>Visited country</span>
+          <span><i class="swatch region"></i>Visited region</span>
+          <span><i class="swatch city"></i>Approximate location</span>
+        </div>
+        <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener noreferrer">Natural Earth ↗</a>
+      </div>
+    </section>
+
+    <section class="visits" id="visits" aria-labelledby="scope" hidden>
+      <nav class="breadcrumbs" id="breadcrumbs" aria-label="Map location"></nav>
+      <div class="visits-heading">
+        <h2 id="scope" tabindex="-1">All visits</h2>
+        <p id="stats"></p>
+      </div>
+      <div class="places" id="places"></div>
+      <div class="shops" id="shops"></div>
+    </section>
+  </main>
+</body>
+</html>
