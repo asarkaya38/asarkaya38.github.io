@@ -1,0 +1,29 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#12443b">
+  <meta name="robots" content="noindex">
+  <title>Private Trip Planner</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="lock.js"></script>
+</head>
+<body>
+  <main id="gate" class="gate">
+    <form id="unlock">
+      <h1>Trip planner</h1>
+      <label for="password">Trip password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <label class="check"><input id="remember" type="checkbox"> Remember on this device</label>
+      <button class="primary" disabled>Unlock trip</button>
+      <p id="unlock-message" role="status"></p>
+    </form>
+  </main>
+  <div id="planner" hidden></div>
+  <noscript>Enable JavaScript to unlock the trip planner.</noscript>
+</body>
+</html>
