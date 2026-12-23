@@ -10,6 +10,9 @@ const timeLabel = value => {
 };
 const link = query => "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(query);
 const tabs = ["Plan", "Bookings", "Kitchen", "Budget", "Settings"];
+const tabIcons = ["🗓️", "🧳", "🍍", "💳", "⚙️"];
+const bookingIcons = { Flights: "✈️", Stay: "🏡", Rental: "🚙" };
+const islandStyle = { Maui: "maui", Transfer: "transfer", "Big Island": "kona", Home: "home" };
 const emptyState = () => ({ v: 1, ideas: {}, notes: {}, groceries: {}, expenses: [] });
 
 function validState(value) {
@@ -33,12 +36,14 @@ export function mount(root, trip, saved, storage) {
   let pending = Promise.resolve();
   root.innerHTML = `
     <header class="hero"><div class="wrap">
-      <p class="subtitle">${escapeHtml(trip.subtitle)}</p>
-      <h1 tabindex="-1">${escapeHtml(trip.title)}</h1>
-      <p class="dates">${escapeHtml(trip.dates)}</p>
+      <div class="trip-mark" aria-hidden="true">🌺</div>
+      <div>
+        <h1 tabindex="-1">${escapeHtml(trip.title)}</h1>
+        <p class="dates">${escapeHtml(trip.subtitle)} <span>·</span> ${escapeHtml(trip.dates)}</p>
+      </div>
     </div></header>
     <nav class="navigation" aria-label="Trip sections"><div class="wrap">
-      ${tabs.map(name => `<button type="button" data-tab="${name}">${name}</button>`).join("")}
+      ${tabs.map((name, index) => `<button type="button" data-tab="${name}"><span aria-hidden="true">${tabIcons[index]}</span>${name}</button>`).join("")}
     </div></nav>
     <main class="wrap workspace">
       <p id="status" role="status"></p>
@@ -79,22 +84,28 @@ export function mount(root, trip, saved, storage) {
     return `
       <div class="section-heading"><h2>Day plan</h2>${trip.days.some(item => item.date === today) ? '<button data-day="' + today + '">Today</button>' : ""}</div>
       <div class="day-strip" aria-label="Trip dates">
-        ${trip.days.map(item => `<button data-day="${item.date}" aria-pressed="${item.date === selected}">
+        ${trip.days.map(item => `<button class="${islandStyle[item.island] ?? "home"}" data-day="${item.date}" aria-pressed="${item.date === selected}">
           <span>${dateLabel(item.date, { weekday: "short" })}</span><strong>${item.date.slice(-2)}</strong><small>${escapeHtml(item.island)}</small>
         </button>`).join("")}
       </div>
       <div class="columns">
-        <section class="panel">
-          <p class="eyebrow">${escapeHtml(day.island)} · ${dateLabel(day.date, { weekday: "long", month: "short", day: "numeric" })}</p>
+        <section class="panel day-panel ${islandStyle[day.island] ?? "home"}">
+          <div class="day-heading">
+          <p class="eyebrow">${dateLabel(day.date, { weekday: "long", month: "short", day: "numeric" })}</p>
           <h3>${escapeHtml(day.title)}</h3>
+          <span class="island-chip">${escapeHtml(day.island)}</span>
+          </div>
           ${events.length ? `<h4>Booked schedule</h4><ul class="timeline">${events.map(event => `
-            <li><span>${timeLabel(event.time)}</span><button class="text-button" data-booking="${event.booking.id}">${escapeHtml(event.title)}</button></li>`).join("")}</ul>` : '<p class="muted">No bookings scheduled.</p>'}
+            <li><span class="event-time">${timeLabel(event.time)}</span><button class="text-button event-link" data-booking="${event.booking.id}"><span class="event-icon ${event.booking.kind.toLowerCase()}" aria-hidden="true">${bookingIcons[event.booking.kind]}</span><span>${escapeHtml(event.title)}</span><span class="event-arrow" aria-hidden="true">›</span></button></li>`).join("")}</ul>` : '<p class="muted">No bookings scheduled.</p>'}
           <h4>Flexible ideas</h4>
           <ul class="ideas">${ideas.map((idea, index) => `<li><span>${escapeHtml(idea)}</span><button data-remove-idea="${index}" aria-label="Remove idea ${index + 1}">Remove</button></li>`).join("")}</ul>
           <form id="idea-form" class="inline-form"><label class="sr-only" for="idea">New idea</label><input name="idea" id="idea" placeholder="Add a stop or activity" maxlength="200" required><button class="primary">Add idea</button></form>
         </section>
         <aside>
-          <section class="panel accent"><h3>Timing to review</h3><ul>${trip.watch.map(note => `<li>${escapeHtml(note)}</li>`).join("")}</ul></section>
+          <section class="panel accent timing"><h3><span aria-hidden="true">⏱️</span> Timing to review</h3><ul>${trip.watch.map(note => {
+            const [date, detail] = note.split(" · ");
+            return `<li><strong>${escapeHtml(date)}</strong><span>${escapeHtml(detail)}</span></li>`;
+          }).join("")}</ul></section>
           <form id="notes-form" class="panel"><h3><label for="notes">Day notes</label></h3><textarea id="notes" name="notes" rows="4" maxlength="4000" placeholder="Add a reminder or alternate plan">${escapeHtml(state.notes[selected])}</textarea><button>Save notes</button></form>
         </aside>
       </div>`;
@@ -103,7 +114,7 @@ export function mount(root, trip, saved, storage) {
   function bookings() {
     return `<h2>Bookings</h2><div class="booking-grid">${trip.bookings.map(booking => `
       <details class="panel booking" id="booking-${booking.id}">
-        <summary><span class="eyebrow">${escapeHtml(booking.kind)}</span><strong>${escapeHtml(booking.title)}</strong></summary>
+        <summary><span class="event-icon ${booking.kind.toLowerCase()}" aria-hidden="true">${bookingIcons[booking.kind]}</span> <span class="eyebrow">${escapeHtml(booking.kind)}</span><strong>${escapeHtml(booking.title)}</strong></summary>
         ${booking.ref ? `<p>Booking reference <code>${escapeHtml(booking.ref)}</code> <button data-copy="${escapeHtml(booking.ref)}">Copy</button></p>` : ""}
         ${booking.providerRef ? `<p>Provider confirmation <code>${escapeHtml(booking.providerRef)}</code> <button data-copy="${escapeHtml(booking.providerRef)}">Copy</button></p>` : ""}
         ${booking.address ? `<p><a href="${link(booking.address)}" target="_blank" rel="noopener noreferrer">${escapeHtml(booking.address)}</a></p>` : ""}
@@ -136,7 +147,7 @@ export function mount(root, trip, saved, storage) {
     const extras = state.expenses.reduce((sum, expense) => sum + expense.cents, 0);
     return `<h2>Budget</h2><div class="columns">
       <section class="panel"><h3>Tracked total <span class="amount">${money(known + extras)}</span></h3>
-        <p class="muted">Includes ${money(known)} in known booking costs. Flight prices are pending.</p>
+        <p class="muted">${money(known)} in booked costs · ${money(extras)} in additional expenses</p>
         <ul class="cost-list">${priced.map(booking => `<li><div>${escapeHtml(booking.title)}<small>${escapeHtml(booking.payment)}</small></div><strong>${money(Math.round(booking.cost * 100))}</strong></li>`).join("")}</ul>
       </section>
       <section class="panel"><h3>Additional expenses</h3>
@@ -170,6 +181,7 @@ export function mount(root, trip, saved, storage) {
     if (data.tab) {
       tab = data.tab;
       render();
+      window.scrollTo(0, 0);
     } else if (data.day) {
       selected = data.day;
       render();
