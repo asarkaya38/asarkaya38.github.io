@@ -57,6 +57,12 @@ async function tripFile() {
 
 async function openPlanner(key, trip) {
   const { mount } = await import("./app.js");
+  const { createSync,prepareGoogleSignIn } = await import("../ledger-2027/sync.js");
+  const { mergeRecords,readRecords } = await import("./trip-state.js");
+  const sync=createSync({
+    encrypt:value=>encrypt(key,value),decrypt:value=>decrypt(key,value),
+    branch:"hawaii-trip-2027",syncKey:"hawaii-2027-sync"
+  });
   const raw = localStorage.getItem(stateKey);
   let state;
   let storageError = false;
@@ -68,9 +74,21 @@ async function openPlanner(key, trip) {
     }
   }
   mount(planner, trip, state, {
-    storageError,
-    async save(value) {
-      localStorage.setItem(stateKey, JSON.stringify(await encrypt(key, value)));
+    storageError,sync,
+    prepareGoogleSignIn:config=>prepareGoogleSignIn(config,"hawaii-trip"),
+    async save(records,replace) {
+      const write=async ()=>{
+        const current=localStorage.getItem(stateKey);
+        let merged=records;
+        if (current && !replace) {
+          const previous=readRecords(await decrypt(key,JSON.parse(current)));
+          if (!previous) throw new Error("Invalid saved state");
+          merged=mergeRecords(previous,records);
+        }
+        localStorage.setItem(stateKey,JSON.stringify(await encrypt(key,{v:2,records:merged})));
+        return merged;
+      };
+      return navigator.locks ? navigator.locks.request(stateKey,write) : write();
     },
     exportState: value => encrypt(key, value),
     importState: value => decrypt(key, value),

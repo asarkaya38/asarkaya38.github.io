@@ -9,31 +9,28 @@ const timeLabel = value => {
   return (hour % 12 || 12) + ":" + String(minute).padStart(2, "0") + (hour < 12 ? " AM" : " PM");
 };
 const link = query => "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(query);
+import { editRecords,mergeRecords,readRecords,validRecord,validState,viewState } from "./trip-state.js";
+
 const tabs = ["Plan", "Bookings", "Kitchen", "Budget", "Settings"];
 const tabIcons = ["🗓️", "🧳", "🍍", "💳", "⚙️"];
 const bookingIcons = { Flights: "✈️", Stay: "🏡", Rental: "🚙" };
 const islandStyle = { Maui: "maui", Transfer: "transfer", "Big Island": "kona", Home: "home" };
-const emptyState = () => ({ v: 1, ideas: {}, notes: {}, groceries: {}, expenses: [] });
-
-function validState(value) {
-  return value?.v === 1 && ["ideas", "notes", "groceries"].every(key =>
-    value[key] && typeof value[key] === "object" && !Array.isArray(value[key])) &&
-    Object.values(value.ideas).every(items => Array.isArray(items) && items.every(item => typeof item === "string")) &&
-    Object.values(value.notes).every(note => typeof note === "string") &&
-    Object.values(value.groceries).every(item => typeof item === "boolean") &&
-    Array.isArray(value.expenses) && value.expenses.every(item =>
-      typeof item?.id === "string" && typeof item.name === "string" &&
-      Number.isSafeInteger(item.cents) && item.cents > 0 && item.cents <= 99999999);
-}
-
 export function mount(root, trip, saved, storage) {
-  let state = validState(saved) ? saved : emptyState();
+  const restored=readRecords(saved);
+  let records=restored ?? [];
+  let state=viewState(records);
   let tab = "Plan";
   const todayParts = new Intl.DateTimeFormat("en", { timeZone: "Pacific/Honolulu", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts();
   const today = ["year", "month", "day"].map(part => todayParts.find(item => item.type === part).value).join("-");
   let selected = trip.days.some(day => day.date === today) ? today : trip.days[0].date;
-  let damaged = storage.storageError || Boolean(saved && !validState(saved));
+  let damaged = storage.storageError || Boolean(saved && !restored);
   let pending = Promise.resolve();
+  let syncRunning=false;
+  let syncAgain=false;
+  let redrawPending=false;
+  let syncMessage="Sync is off on this device.";
+  let googleSignIn;
+  let preparingGoogle;
   root.innerHTML = `
     <header class="hero"><div class="wrap">
       <div class="trip-mark" aria-hidden="true">🌺</div>
@@ -47,24 +44,79 @@ export function mount(root, trip, saved, storage) {
     </div></nav>
     <main class="wrap workspace">
       <p id="status" role="status"></p>
+      <p id="trip-sync-status" class="muted" hidden></p>
       <div id="view"></div>
     </main>`;
   const view = root.querySelector("#view");
   const status = root.querySelector("#status");
+  const syncStatus=root.querySelector("#trip-sync-status");
+
+  function syncLabel(message) {
+    syncMessage=message;
+    syncStatus.hidden=!storage.sync.connected();
+    syncStatus.textContent=message;
+    const detail=view.querySelector("#trip-sync-detail");
+    if (detail) detail.textContent=message;
+  }
+
+  function updateRecords(incoming) {
+    const merged=mergeRecords(records,incoming);
+    if (merged.length===records.length && merged.every((item,i)=>item===records[i])) return false;
+    records=merged;
+    state=viewState(records);
+    return true;
+  }
+
+  function redrawWhenIdle() {
+    if (!redrawPending || view.querySelector("textarea:focus, input:not([type=checkbox]):focus") ||
+      [...view.querySelectorAll("textarea, input:not([type=checkbox])")].some(field=>field.value!==field.defaultValue)) return;
+    render();
+  }
+
+  async function syncNow() {
+    if (!storage.sync.connected() || damaged) return;
+    if (syncRunning) { syncAgain=true; return; }
+    syncRunning=true;
+    try {
+      await pending;
+      const incoming=await storage.sync.exchange(records,validRecord);
+      if (!storage.sync.connected()) return;
+      const merged=mergeRecords(records,incoming);
+      if (merged.length!==records.length || merged.some((item,i)=>item!==records[i])) {
+        const write=pending.then(async()=>updateRecords(await storage.save(merged)));
+        pending=write.catch(()=>{});
+        await write;
+        redrawPending=true;
+        redrawWhenIdle();
+      }
+      syncLabel("Synced · "+new Date().toLocaleTimeString([], {hour:"numeric",minute:"2-digit"}));
+    } catch {
+      if (storage.sync.connected()) syncLabel("Sync paused. Edits stay on this device while it reconnects.");
+    } finally {
+      syncRunning=false;
+      if (syncAgain) { syncAgain=false; void syncNow(); }
+    }
+  }
 
   function save(next, { replace = false } = {}) {
     if (damaged && !replace) {
       status.textContent = "Saved changes could not open. Restore an encrypted backup in Settings before editing.";
       return Promise.resolve(false);
     }
-    state = next;
-    const snapshot = structuredClone(next);
+    const replaceDamaged=damaged && replace;
+    records=editRecords(records,next);
+    state=viewState(records);
+    const snapshot=records;
     status.textContent = "Saving…";
     pending = pending.then(async () => {
       try {
-        await storage.save(snapshot);
+        if (updateRecords(await storage.save(snapshot,replaceDamaged))) {
+          redrawPending=true;
+          redrawWhenIdle();
+        }
         damaged = false;
         status.textContent = "Saved on this device.";
+        void syncNow();
         return true;
       } catch {
         status.textContent = "Could not save on this device. Export an encrypted backup in Settings.";
@@ -162,7 +214,10 @@ export function mount(root, trip, saved, storage) {
 
   function settings() {
     return `<h2>Settings</h2><div class="columns">
-      <section class="panel"><h3>Move or back up your changes</h3><p>Export day edits, grocery checks and expenses. Open the trip on another device with the same password, then import the backup.</p>
+      <section class="panel"><h3>Shared trip</h3><p id="trip-sync-detail">${escapeHtml(syncMessage)}</p>
+      ${storage.sync.connected()?'<button data-sync-now>Sync now</button> <button data-disconnect>Disconnect</button>':
+        '<button class="primary" type="button" data-google disabled>Connect with Google</button>'}</section>
+      <section class="panel"><h3>Encrypted backups</h3><p>Export a backup of day edits, grocery checks, and added expenses.</p>
       <button data-export>Export encrypted backup</button>
       <form id="import-form" class="stack"><label>Encrypted backup <input name="backup" type="file" accept=".json,application/json" required></label><button>Restore backup</button></form></section>
       <section class="panel accent"><h3>Device access</h3><p>Locking this device removes its remembered unlock. Your saved changes stay encrypted in this browser.</p><button class="primary" data-lock>Lock this device</button></section>
@@ -170,8 +225,21 @@ export function mount(root, trip, saved, storage) {
   }
 
   function render() {
+    redrawPending=false;
     root.querySelectorAll("[data-tab]").forEach(button => button.setAttribute("aria-pressed", button.dataset.tab === tab));
     view.innerHTML = ({ Plan: plan, Bookings: bookings, Kitchen: kitchen, Budget: budget, Settings: settings })[tab]();
+    const connect=view.querySelector("[data-google]");
+    if (!connect) return;
+    if (googleSignIn) { connect.disabled=false; return; }
+    if (!trip.firebase) { syncLabel("Shared sync is awaiting setup."); return; }
+    preparingGoogle ??= storage.prepareGoogleSignIn(trip.firebase).then(callback=>{
+      googleSignIn=callback;
+      const button=view.querySelector("[data-google]");
+      if (button) button.disabled=false;
+    }).catch(()=>{
+      preparingGoogle=null;
+      syncLabel("Google sign-in could not load. Check your connection and reopen Settings.");
+    });
   }
 
   root.addEventListener("click", async event => {
@@ -206,6 +274,24 @@ export function mount(root, trip, saved, storage) {
       render();
     } else if (data.removeExpense) {
       save({ ...state, expenses: state.expenses.filter(expense => expense.id !== data.removeExpense) });
+      render();
+    } else if ("google" in data && googleSignIn) {
+      button.disabled=true;
+      syncLabel("Waiting for Google sign-in…");
+      try {
+        const auth=await googleSignIn();
+        await storage.sync.accept(trip.firebase.databaseURL,trip.firebase.apiKey,auth);
+        syncLabel("Connected. Syncing…");
+        render();
+        void syncNow();
+      } catch (error) {
+        syncLabel(error.code?.startsWith("auth/")?"Could not sign in with Google. Reopen Settings and try again.":error.message);
+      } finally { button.disabled=false; }
+    } else if ("syncNow" in data) {
+      void syncNow();
+    } else if ("disconnect" in data) {
+      storage.sync.disconnect();
+      syncLabel("Sync is off on this device.");
       render();
     } else if ("export" in data) {
       try {
@@ -254,6 +340,7 @@ export function mount(root, trip, saved, storage) {
       view.querySelector("#idea").focus();
     } else if (form.id === "notes-form") {
       save({ ...state, notes: { ...state.notes, [selected]: fields.get("notes") } });
+      if (!damaged) form.elements.notes.defaultValue=fields.get("notes");
     } else if (form.id === "expense-form") {
       const name = fields.get("name").trim();
       const cents = Math.round(Number(fields.get("amount")) * 100);
@@ -264,7 +351,8 @@ export function mount(root, trip, saved, storage) {
       try {
         const value = await storage.importState(JSON.parse(await fields.get("backup").text()));
         if (!validState(value)) throw new Error("Invalid backup");
-        if (!confirm("Replace this device’s day edits, grocery checks and expenses with the backup?")) return;
+        const scope=storage.sync.connected()?"the shared trip’s":"this device’s";
+        if (!confirm("Replace "+scope+" day edits, grocery checks and added expenses with the backup?")) return;
         if (await save(value, { replace: true })) render();
       } catch {
         status.textContent = "Could not open this backup with the trip key.";
@@ -273,5 +361,16 @@ export function mount(root, trip, saved, storage) {
   });
 
   render();
+  view.addEventListener("focusout",()=>setTimeout(redrawWhenIdle,0));
+  storage.sync.restore().then(connected=>{
+    if (connected) {
+      syncLabel("Connected. Syncing…");
+      if (tab==="Settings") render();
+      void syncNow();
+    }
+  }).catch(()=>syncLabel("Could not restore sync. Reconnect in Settings."));
+  setInterval(()=>{ if (document.visibilityState==="visible") void syncNow(); },8000);
+  window.addEventListener("online",()=>void syncNow());
+  document.addEventListener("visibilitychange",()=>{ if (document.visibilityState==="visible") void syncNow(); });
   if (damaged) status.textContent = "Saved changes could not open. You can restore an encrypted backup in Settings.";
 }

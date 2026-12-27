@@ -1,4 +1,4 @@
-const cacheName = "ledger-2027-v3";
+const cacheName = "ledger-2027-v4";
 const shell = ["./", "./index.html", "./styles.css", "./lock.js", "./app.js", "./sync.js", "./ledger.enc.json", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", event => {

@@ -56,10 +56,10 @@ async function tripFile() {
 }
 
 async function openPlanner(key, trip) {
-  const { mount, mergeRecords } = await import("./app.js");
-  const { createSync,prepareGoogleSignIn } = await import("./sync.js");
+  const { mount } = await import("./app.js");
+  const { createSync,mergeRecords,prepareGoogleSignIn } = await import("./sync.js");
   const profileKey = stateKey + "-profile";
-  const sync = createSync({encrypt:value=>encrypt(key,value),decrypt:value=>decrypt(key,value),merge:mergeRecords});
+  const sync = createSync({encrypt:value=>encrypt(key,value),decrypt:value=>decrypt(key,value),include:item=>item.kind!=="income"});
   const raw = localStorage.getItem(stateKey);
   let state;
   let profile;

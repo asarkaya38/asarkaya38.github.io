@@ -1,4 +1,6 @@
-﻿const YEAR = 2027;
+import { mergeRecords } from "./sync.js";
+
+const YEAR = 2027;
 const CATEGORIES = ["Housing","Utilities","Internet","Phone","Auto insurance","Fuel & charging","Auto maintenance & registration","Parking & tolls","Groceries","Dining","Health","Fitness","Household","Shopping","Education","Subscriptions","Entertainment","Family support","Giving & gifts","Trips","Taxes & fees","Other"];
 const TABS = [["overview","🏠","Overview"],["ledger","🧾","Ledger"],["bills","🗓️","Bills"],["stats","📊","Stats"],["settings","⚙️","Settings"]];
 const usd = value => new Intl.NumberFormat("en-US", {style:"currency",currency:"USD"}).format(value / 100);
@@ -40,17 +42,6 @@ function validRecord(record) {
     (!record.tryAmount || positive(record.tryAmount)) &&
     (!record.start || dateValid(record.start)) && (!record.end || dateValid(record.end)) &&
     (!record.start || !record.end || record.start <= record.end);
-}
-
-export function mergeRecords(local, incoming) {
-  const records = new Map(local.map(record => [record.id,record]));
-  for (const record of incoming) {
-    const before = records.get(record.id);
-    if (!before || record.updated > before.updated || (record.updated === before.updated && record.rev > before.rev)) {
-      records.set(record.id,record);
-    }
-  }
-  return [...records.values()];
 }
 
 function seedRecords(seed) {

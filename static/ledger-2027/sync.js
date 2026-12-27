@@ -1,19 +1,29 @@
-﻿const syncKey = "ledger-2027-sync";
-
-function endpoint(database) {
+function endpoint(database, branch) {
   const url = new URL(database);
   if (url.protocol!=="https:" || url.port || url.username || url.password || url.pathname!=="/" || url.search || url.hash ||
       !/^[a-z0-9-]+(?:\.[a-z0-9-]+)?\.(?:firebaseio\.com|firebasedatabase\.app)$/.test(url.hostname)) {
     throw new Error("Enter the HTTPS Firebase Realtime Database URL.");
   }
-  return new URL("/household-ledger-2027.json",url);
+  return new URL("/"+branch+".json",url);
 }
 
 async function request(url,options={}) {
   return fetch(url,{cache:"no-store",referrerPolicy:"no-referrer",signal:AbortSignal.timeout(12000),...options});
 }
 
-export function createSync({encrypt,decrypt,merge}) {
+export function mergeRecords(local, incoming) {
+  const records = new Map(local.map(record => [record.id,record]));
+  for (const record of incoming) {
+    const before = records.get(record.id);
+    if (!before || record.updated > before.updated || (record.updated === before.updated && record.rev > before.rev)) {
+      records.set(record.id,record);
+    }
+  }
+  return [...records.values()];
+}
+
+export function createSync({encrypt,decrypt,branch="household-ledger-2027",syncKey="ledger-2027-sync",include=()=>true}) {
+  if (!/^[a-z0-9-]+$/.test(branch)) throw new Error("Invalid sync path.");
   let session;
   let token;
   let expires=0;
@@ -27,7 +37,7 @@ export function createSync({encrypt,decrypt,merge}) {
     const raw=localStorage.getItem(syncKey);
     if (raw) {
       const value=await decrypt(JSON.parse(raw));
-      endpoint(value.database);
+      endpoint(value.database,branch);
       if (typeof value.apiKey!=="string" || typeof value.refresh!=="string") throw new Error("Invalid sync configuration.");
       session=value;
     }
@@ -35,12 +45,12 @@ export function createSync({encrypt,decrypt,merge}) {
   }
 
   async function accept(database,apiKey,auth,profile) {
-    const url=endpoint(database);
+    const url=endpoint(database,branch);
     const probe=await request(url);
     if (![401,403].includes(probe.status)) throw new Error("The database must deny unauthenticated reads before connecting.");
     url.searchParams.set("auth",auth.idToken);
     const access=await request(url,{headers:{"X-Firebase-ETag":"true"}});
-    if (!access.ok) throw new Error("This account does not have access to the household ledger.");
+    if (!access.ok) throw new Error("This account does not have access to these shared changes.");
     if (access.status!==200 || !access.headers.get("etag")) throw new Error("The database did not return a revision.");
     const existing=await access.json();
     if (existing!==null) await decrypt(existing);
@@ -76,20 +86,20 @@ export function createSync({encrypt,decrypt,merge}) {
 
   async function exchange(records,validRecord) {
     const revision=generation;
-    const url=endpoint(session.database);
+    const url=endpoint(session.database,branch);
     url.searchParams.set("auth",await refreshIfNeeded(revision));
     for (let attempt=0;attempt<5;attempt++) {
       if (revision!==generation) throw new Error("Sync connection changed.");
       const response=await request(url,{headers:{"X-Firebase-ETag":"true"}});
       if (!response.ok) {
         if (response.status===401) token=null;
-        throw new Error("The shared ledger could not be read.");
+        throw new Error("The shared changes could not be read.");
       }
       const etag=response.headers.get("etag");
       const envelope=await response.json();
       const remote=envelope===null?{v:1,records:[]}:await decrypt(envelope);
-      if (remote?.v!==1 || !Array.isArray(remote.records) || !remote.records.every(validRecord)) throw new Error("Invalid shared ledger.");
-      const merged=merge(remote.records,records).filter(item=>item.kind!=="income");
+      if (remote?.v!==1 || !Array.isArray(remote.records) || !remote.records.every(validRecord)) throw new Error("Invalid shared changes.");
+      const merged=mergeRecords(remote.records,records).filter(include);
       const changes=merged.length!==remote.records.length || merged.some((item,i)=>item!==remote.records[i]);
       if (!changes) return merged;
       if (!etag) throw new Error("The database did not return a revision.");
@@ -99,9 +109,9 @@ export function createSync({encrypt,decrypt,merge}) {
         method:"PUT",headers:{"Content-Type":"application/json","If-Match":etag},body:JSON.stringify(payload)
       });
       if (written.ok) return merged;
-      if (written.status!==412) throw new Error("The shared ledger could not be updated.");
+      if (written.status!==412) throw new Error("The shared changes could not be updated.");
     }
-    throw new Error("The shared ledger is busy. Retrying shortly.");
+    throw new Error("Sync is busy. Retrying shortly.");
   }
 
   function connected() { return Boolean(session); }
@@ -114,12 +124,12 @@ export function createSync({encrypt,decrypt,merge}) {
   return {accept,restore,exchange,connected,disconnect,profile:()=>session?.profile};
 }
 
-export async function prepareGoogleSignIn(config) {
+export async function prepareGoogleSignIn(config, appName="household-ledger") {
   const base="https://www.gstatic.com/firebasejs/13.5.1/";
   const [{initializeApp},firebase]=await Promise.all([
     import(base+"firebase-app.js"),import(base+"firebase-auth.js")
   ]);
-  const app=initializeApp(config,"household-ledger");
+  const app=initializeApp(config,appName);
   const auth=firebase.initializeAuth(app,{
     persistence:firebase.inMemoryPersistence,popupRedirectResolver:firebase.browserPopupRedirectResolver
   });
