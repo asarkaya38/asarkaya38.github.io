@@ -75,7 +75,7 @@ async function openPlanner(key, trip) {
         let merged = value;
         if (current && !restore) {
           const previous = await decrypt(key, JSON.parse(current));
-          merged = { v: 1, records: mergeRecords(previous.records, value.records) };
+          merged = { v: 1, records: mergeRecords(previous.records.filter(item=>item.kind!=="income"), value.records) };
         }
         localStorage.setItem(stateKey, JSON.stringify(await encrypt(key, merged)));
         return merged;
