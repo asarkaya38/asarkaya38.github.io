@@ -33,7 +33,7 @@ function validRecord(record) {
   if (record.coverMonths && (!Number.isInteger(record.coverMonths) || record.coverMonths < 1 || record.coverMonths > 36 ||
     !dateValid(record.coverStart+"-01") || record.kind!=="expense")) return false;
   if (!record.date.startsWith(YEAR + "-") && !(record.coverMonths && record.status==="paid" && record.date.startsWith((YEAR-1)+"-"))) return false;
-  if (!["expense","refund","income"].includes(record.kind) || !["planned","paid"].includes(record.status)) return false;
+  if (!["expense","refund","income"].includes(record.kind) || !["planned","paid","prepaid"].includes(record.status)) return false;
   return ["name","category","who","note","check","start","end","location"].every(key => typeof record[key] === "string") &&
     record.name.trim() !== "" && CATEGORIES.includes(record.category) &&
     (!record.tryAmount || positive(record.tryAmount)) &&
@@ -60,7 +60,13 @@ function seedRecords(seed) {
   return [
     ...Array.from({length:12},(_,i) => seed.fixed.map(([name,category,amount],index) =>
       record("fixed-"+index+"-"+(i+1),name,category,dateFor(i+1,1),amount,"Date is a placeholder until confirmed."))).flat(),
-    ...seed.scheduled.map(row => record(...row))
+    ...seed.scheduled.map(row => record(...row)),
+    ...(seed.prepaidMonthly ?? []).flatMap(([id,name,category,total,installments,offset,count,note]) =>
+      Array.from({length:count},(_,i)=>{
+        const n=offset+i;
+        const amount=Math.floor(total*(n+1)/installments)-Math.floor(total*n/installments);
+        return {...record(id+"-"+(i+1),name,category,endOf(i+1),amount,note),status:"prepaid"};
+      }))
   ];
 }
 
@@ -97,18 +103,27 @@ export function mount(root, seed, saved, store) {
   let period = "month";
   let anchor = openingDate.startsWith(YEAR+"-") ? openingDate : dateFor(month,1);
   let pending = Promise.resolve();
+  let syncRunning = false;
+  let syncAgain = false;
+  let syncMessage = "Sync is off on this device.";
+  let syncReady = false;
+  let redrawPending = false;
+  let profile = seed.members?.includes(store.profile) ? store.profile : "";
   root.innerHTML = `
     <header><div class="wrap brand"><span aria-hidden="true">◈</span><div><h1 tabindex="-1">Household Ledger</h1><p>${YEAR} · Household expenses</p></div></div></header>
-    <main class="wrap"><p id="status" role="status"></p><div id="deadline"></div><div id="view"></div></main>
+    <main class="wrap"><p id="status" role="status"></p><p id="sync-status" class="muted"></p><div id="deadline"></div><div id="view"></div></main>
     <nav aria-label="Ledger sections"><div class="wrap">${TABS.map(([id,icon,label]) => `<button data-tab="${id}"><span aria-hidden="true">${icon}</span>${label}</button>`).join("")}</div></nav>
     <dialog id="entry"><form id="entry-form"></form></dialog>`;
   const view = root.querySelector("#view");
   const status = root.querySelector("#status");
+  const syncStatus = root.querySelector("#sync-status");
   const dialog = root.querySelector("#entry");
   const entry = root.querySelector("#entry-form");
   const all = () => mergeRecords(baseline,edits).filter(item => !item.deleted && item.kind!=="income" && item.date.startsWith(YEAR+"-"));
   const monthly = () => all().filter(item => item.date.slice(0,7) === YEAR+"-"+pad(month));
-  const spent = rows => rows.reduce((total,item) => total + (item.status !== "paid" ? 0 : item.kind === "refund" ? -item.amount : item.amount),0);
+  let today = pacificNow().date;
+  const isSpent = item => item.status==="paid" || (item.status==="prepaid" && item.date<=today);
+  const spent = rows => rows.reduce((total,item) => total + (!isSpent(item) ? 0 : item.kind === "refund" ? -item.amount : item.amount),0);
   function rangeFor() {
     if (period==="year") return [dateFor(1,1),endOf(12)];
     if (period==="day") return [anchor,anchor];
@@ -126,6 +141,45 @@ export function mount(root, seed, saved, store) {
   const periodPicker = () => `<div class="period-picker"><label><span class="sr-only">View</span><select id="period">${["day","week","month","year"].map(value=>`<option value="${value}" ${value===period?"selected":""}>${value[0].toUpperCase()+value.slice(1)}</option>`).join("")}</select></label>${
     period==="month"?picker():period==="year"?"":`<label><span class="sr-only">Date</span><input id="anchor" type="date" min="${dateFor(1,1)}" max="${endOf(12)}" value="${anchor}"></label>`}</div>`;
   const card = (label,value) => `<div class="metric"><span>${label}</span><strong>${value}</strong></div>`;
+  const members = () => (seed.members ?? []).map(name=>`<option ${name===profile?"selected":""}>${html(name)}</option>`).join("");
+
+  function syncLabel(message) {
+    syncMessage=message;
+    syncStatus.textContent=store.sync.connected()?message:"";
+    const label=view.querySelector("#sync-detail");
+    if (label) label.textContent=message;
+  }
+
+  async function syncNow() {
+    if (!syncReady || !store.sync.connected() || (damaged&&!recovered)) return;
+    if (syncRunning) { syncAgain=true; return; }
+    syncRunning=true;
+    try {
+      await pending;
+      const before=edits;
+      const remote=await store.sync.exchange(before,validRecord);
+      if (!store.sync.connected()) return;
+      const merged=mergeRecords(edits,remote);
+      if (merged.length!==edits.length || merged.some((item,i)=>item!==edits[i])) {
+        edits=merged;
+        const write=async () => {
+          const saved=await store.save({v:1,records:merged});
+          edits=mergeRecords(edits,saved.records);
+        };
+        const operation=pending.then(write);
+        pending=operation.catch(()=>{});
+        await operation;
+        redrawPending=true;
+        redrawWhenIdle();
+      }
+      syncLabel("Synced · "+new Date().toLocaleTimeString([], {hour:"numeric",minute:"2-digit"}));
+    } catch {
+      if (store.sync.connected()) syncLabel("Sync paused. Edits stay on this device; reconnect in Settings if it persists.");
+    } finally {
+      syncRunning=false;
+      if (syncAgain) { syncAgain=false; void syncNow(); }
+    }
+  }
 
   function save(records, restore=false) {
     if (damaged && !restore && !recovered) {
@@ -141,6 +195,7 @@ export function mount(root, seed, saved, store) {
         edits = mergeRecords(edits,merged.records);
         recovered = true;
         status.textContent = "Saved on this device.";
+        void syncNow();
       } catch {
         status.textContent = "Save failed. Export an encrypted backup before leaving this page.";
       }
@@ -172,8 +227,8 @@ export function mount(root, seed, saved, store) {
 
   function overview() {
     const range = rangeFor();
-    const rows = all().filter(item=>item.status==="paid" && inRange(item.date,range));
-    const upcoming = monthly().filter(item=>item.status==="planned").sort((a,b)=>a.date.localeCompare(b.date));
+    const rows = all().filter(item=>isSpent(item) && inRange(item.date,range));
+    const upcoming = monthly().filter(item=>!isSpent(item)).sort((a,b)=>a.date.localeCompare(b.date));
     return section("Overview",periodPicker()) + `
       <p class="muted">${rangeLabel(range)}</p>
       <div class="metrics">${card("Spent",usd(spent(rows)))}</div>
@@ -194,7 +249,8 @@ export function mount(root, seed, saved, store) {
     const trip = item.location ? " · "+item.location : "";
     const dates = item.start ? " · "+item.start+(item.end?" to "+item.end:"") : "";
     const fx = item.tryAmount ? " · "+lira(item.tryAmount)+" received" : "";
-    return `<li><button class="entry-row" data-edit="${html(item.id)}"><span><strong>${html(item.name)}</strong><small>${html(item.date+" · "+item.category+trip+dates+fx)}</small></span><span class="row-amount">${usd(item.kind==="refund"?-item.amount:item.amount)}<small>${item.status==="planned"?"Upcoming":html(item.who)}</small></span></button></li>`;
+    const author=seed.members?.includes(item.who)?"Logged by "+item.who:"";
+    return `<li><button class="entry-row" data-edit="${html(item.id)}"><span><strong>${html(item.name)}</strong><small>${html(item.date+" · "+item.category+trip+dates+fx)}</small></span><span class="row-amount">${usd(item.kind==="refund"?-item.amount:item.amount)}<small>${item.status==="prepaid"&&!isSpent(item)?"Prepaid · scheduled":!isSpent(item)?"Upcoming":html(author)}</small></span></button></li>`;
   }
 
   function ledger() {
@@ -207,14 +263,14 @@ export function mount(root, seed, saved, store) {
   function listLedger() {
     const range = rangeFor();
     const rows = all().filter(item=>
-      item.status==="paid" && inRange(item.date,range) &&
+      isSpent(item) && inRange(item.date,range) &&
       (!filterCategory || item.category===filterCategory) &&
       (item.name+" "+item.note+" "+item.location).toLowerCase().includes(filter.toLowerCase()));
     view.querySelector(".ledger-rows").innerHTML = rows.sort((a,b)=>b.date.localeCompare(a.date)).map(row).join("") || '<li class="muted">No matching entries.</li>';
   }
 
   function bills() {
-    const rows = monthly().filter(item=>item.status==="planned").sort((a,b)=>a.date.localeCompare(b.date));
+    const rows = monthly().filter(item=>!isSpent(item)).sort((a,b)=>a.date.localeCompare(b.date));
     return section("Bills & reminders",picker()) + `<div class="columns">
       <section class="panel"><h3>Upcoming this month</h3><p class="muted">Open a bill to update the date and amount and mark it spent.</p><ul class="rows">${rows.map(row).join("") || "<li>No upcoming entries.</li>"}</ul></section>
       <section class="panel"><h3>Month-end checklist</h3><ul class="rows">${checkRows()}</ul>
@@ -224,7 +280,7 @@ export function mount(root, seed, saved, store) {
 
   function stats() {
     const range = rangeFor();
-    const rows = all().filter(item=>item.status==="paid" && inRange(item.date,range));
+    const rows = all().filter(item=>isSpent(item) && inRange(item.date,range));
     const categories = CATEGORIES.map(name=>[name,spent(rows.filter(item=>item.category===name))])
       .filter(([,amount])=>amount!==0).sort((a,b)=>b[1]-a[1]);
     const buckets = [];
@@ -248,19 +304,37 @@ export function mount(root, seed, saved, store) {
 
   function settings() {
     return section("Settings")+`<div class="columns">
-      <section class="panel"><h3>Encrypted backups</h3><p>Entries live in this browser. Export a backup before clearing browser data or switching phones. To combine entries from two phones, import the other phone’s backup. For edits to the same entry, the latest edit wins.</p>
+      <section class="panel"><h3>This device</h3><form id="profile-form"><label>Log entries as<select name="profile" required><option value="">Choose your name</option>${members()}</select></label><button>Save profile</button></form>
+      <button data-lock>Lock this device</button></section>
+      <section class="panel"><h3>Shared ledger</h3><p id="sync-detail">${html(syncMessage)}</p>
+      ${store.sync.connected()?'<button data-sync-now>Sync now</button> <button data-disconnect>Disconnect</button>':`<details><summary>Connect this device</summary>
+        <p>Use a private Firebase database set up for this household ledger. Sign in with your own Firebase account.</p>
+        <form id="sync-form"><label>Database URL<input name="database" type="url" required></label>
+        <label>Firebase web API key<input name="apiKey" required autocomplete="off"></label>
+        <label>Account email<input name="email" type="email" autocomplete="username" required></label>
+        <label>Account password<input name="password" type="password" autocomplete="current-password" required></label>
+        <button class="primary">Connect</button></form></details>`}
+      </section>
+      <section class="panel"><h3>Encrypted backups</h3><p>Export a backup before clearing browser data. You can also merge an encrypted backup from another device.</p>
       <button data-backup>Export encrypted backup</button>
       <form id="import-form"><label>Encrypted backup<input name="backup" type="file" accept=".json,application/json" required></label><button>Merge backup</button></form></section>
-      <section class="panel"><h3>Device access</h3><p>Each browser stores an encrypted copy. Back it up before clearing browser data or changing phones.</p><button data-lock>Lock this device</button></section>
       </div>`;
   }
 
   function render() {
+    redrawPending=false;
+    today = pacificNow().date;
     root.querySelectorAll("[data-tab]").forEach(button=>button.setAttribute("aria-pressed",button.dataset.tab===tab));
     view.innerHTML = (["overview","ledger","bills"].includes(tab)?`<div class="action-bar"><button class="primary" data-add>＋ Add entry</button></div>`:"")+
       ({overview,ledger,bills,stats,settings})[tab]();
     if (tab==="ledger") listLedger();
     showDeadline();
+  }
+
+  function redrawWhenIdle() {
+    if (!redrawPending || dialog.open || view.querySelector("input:focus, select:focus, textarea:focus") ||
+        view.querySelector("#sync-form button:disabled")) return;
+    render();
   }
 
   function openEntry(item={}, check) {
@@ -274,11 +348,11 @@ export function mount(root, seed, saved, store) {
       <div class="fields">
         <label class="wide">Name or merchant<input name="name" required maxlength="120" value="${html(item.name || chosen?.name)}" placeholder="Store, bill or trip"></label>
         <label>Type<select name="kind">${[["expense","Expense"],["refund","Refund"]].map(([key,label])=>`<option value="${key}" ${item.kind===key?"selected":""}>${label}</option>`).join("")}</select></label>
-        <label>Status<select name="status"><option value="paid">Spent</option><option value="planned" ${upcoming?"selected":""}>Upcoming</option></select></label>
+        <label>Status<select name="status"><option value="paid">Spent</option><option value="planned" ${upcoming?"selected":""}>Upcoming</option><option value="prepaid" ${item.status==="prepaid"?"selected":""}>Prepaid · count on date</option></select></label>
         <label><span id="date-label">${upcoming?"Expected date":"Spending date"}</span><input name="date" type="date" min="${YEAR}-01-01" max="${YEAR}-12-31" value="${date}" required></label>
         <label>Amount in USD<input name="amount" type="number" inputmode="decimal" min=".01" max="9999999.99" step=".01" required value="${item.amount?item.amount/100:""}"></label>
         <label>Category<select name="category">${categories(item.category || chosen?.category || "Groceries")}</select></label>
-        <label>Paid by / received by<select name="who">${["Household","Me","My spouse"].map(name=>`<option ${item.who===name?"selected":""}>${name}</option>`).join("")}</select></label>
+        ${!profile?`<label class="wide">Who is using this device?<select name="profile" required><option value="">Choose your name</option>${members()}</select></label>`:""}
         <label class="wide">Month-end checklist<select name="check"><option value="">None</option>${seed.checks.map(option=>`<option value="${html(option.id)}" ${chosen?.id===option.id?"selected":""}>${html(option.name)}</option>`).join("")}</select></label>
         <div id="fx-fields" class="wide"><label>Amount received in TRY<input name="tryAmount" type="number" inputmode="decimal" min=".01" max="9999999.99" step=".01" value="${item.tryAmount?item.tryAmount/100:""}"></label><p class="muted" id="fx-hint"></p></div>
         <div id="trip-fields" class="wide fields"><label class="wide">Trip location<input name="location" maxlength="120" value="${html(item.location)}"></label>
@@ -299,16 +373,18 @@ export function mount(root, seed, saved, store) {
   }
 
   entry.addEventListener("change",syncEntryFields);
-  entry.addEventListener("submit",event=>{
+  entry.addEventListener("submit",async event=>{
     event.preventDefault();
     const fields = new FormData(entry);
     const get = name => fields.get(name).trim();
     const category = get("category");
     const trip = category==="Trips";
+    const old = all().find(item=>item.id===entry.dataset.id);
+    const author=profile || get("profile");
     const record = {
       id:entry.dataset.id || crypto.randomUUID(),updated:Date.now(),rev:crypto.randomUUID(),
       name:get("name"),date:get("date"),amount:cents(get("amount")),kind:get("kind"),status:get("status"),
-      category,who:get("who"),note:get("note"),check:get("check"),
+      category,who:old?.updated ? old.who : author,note:get("note"),check:get("check"),
       tryAmount:entry.querySelector("#fx-fields").hidden?0:cents(get("tryAmount")),
       start:trip?get("start"):"",end:trip?get("end"):"",location:trip?get("location"):""
     };
@@ -324,6 +400,10 @@ export function mount(root, seed, saved, store) {
         entry.elements.name.setCustomValidity("");
       }
       return;
+    }
+    if (!profile) {
+      try { await store.saveProfile(author); profile=author; }
+      catch { status.textContent="Could not save the device profile."; return; }
     }
     save([record]);
     dialog.close();
@@ -344,6 +424,11 @@ export function mount(root, seed, saved, store) {
     else if (data.edit) { const item=all().find(row=>row.id===data.edit); if (item) openEntry(item); }
     else if (data.check) openEntry({},data.check);
     else if ("close" in data) dialog.close();
+    else if ("syncNow" in data) void syncNow();
+    else if ("disconnect" in data) {
+      try { store.sync.disconnect(); syncLabel("Sync is off on this device."); render(); }
+      catch { status.textContent="Could not disconnect sync."; }
+    }
     else if ("delete" in data && confirm("Delete this entry?")) {
       save([{id:entry.dataset.id,updated:Date.now(),rev:crypto.randomUUID(),deleted:true}]);
       dialog.close();
@@ -360,8 +445,32 @@ export function mount(root, seed, saved, store) {
     }
   });
   view.addEventListener("submit",async event=>{
-    if (event.target.id!=="import-form") return;
     event.preventDefault();
+    if (event.target.id==="profile-form") {
+      const value=new FormData(event.target).get("profile");
+      if (!seed.members?.includes(value)) return;
+      try { await store.saveProfile(value); profile=value; status.textContent="Device profile saved."; }
+      catch { status.textContent="Could not save the device profile."; }
+      return;
+    }
+    if (event.target.id==="sync-form") {
+      const form=event.target;
+      const fields=Object.fromEntries(new FormData(form));
+      const button=form.querySelector("button");
+      button.disabled=true;
+      syncLabel("Connecting…");
+      try {
+        await store.sync.connect(fields);
+        syncReady=true;
+        form.reset();
+        syncLabel("Connected. Syncing…");
+        render();
+        void syncNow();
+      } catch (error) { syncLabel(error.message); }
+      finally { form.elements.password.value=""; button.disabled=false; }
+      return;
+    }
+    if (event.target.id!=="import-form") return;
     try {
       const backup = new FormData(event.target).get("backup");
       const value = await store.importState(JSON.parse(await backup.text()));
@@ -383,9 +492,19 @@ export function mount(root, seed, saved, store) {
     }
   });
   render();
+  dialog.addEventListener("close",redrawWhenIdle);
+  view.addEventListener("focusout",()=>setTimeout(redrawWhenIdle,0));
+  store.sync.restore().then(connected=>{
+    syncReady=true;
+    if (connected) { syncLabel("Connected. Syncing…"); if (tab==="settings") render(); void syncNow(); }
+  }).catch(()=>syncLabel("Could not restore sync. Reconnect in Settings."));
+  setInterval(()=>{ if (document.visibilityState==="visible") void syncNow(); },8000);
+  window.addEventListener("online",()=>void syncNow());
+  document.addEventListener("visibilitychange",()=>{ if (document.visibilityState==="visible") void syncNow(); });
   if (damaged) status.textContent="Saved data could not open. Restore an encrypted backup in Settings.";
   setInterval(() => {
     if (dialog.open) return;
+    if (today!==pacificNow().date && !view.contains(document.activeElement)) render();
     showDeadline();
     if (!["overview","bills"].includes(tab)) return;
     const list = view.querySelector(tab==="overview"?".panel .rows":".panel:nth-child(2) .rows");

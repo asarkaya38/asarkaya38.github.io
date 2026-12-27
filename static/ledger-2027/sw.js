@@ -1,5 +1,5 @@
-const cacheName = "ledger-2027-v1";
-const shell = ["./", "./index.html", "./styles.css", "./lock.js", "./app.js", "./ledger.enc.json", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
+﻿const cacheName = "ledger-2027-v2";
+const shell = ["./", "./index.html", "./styles.css", "./lock.js", "./app.js", "./sync.js", "./ledger.enc.json", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(shell)));

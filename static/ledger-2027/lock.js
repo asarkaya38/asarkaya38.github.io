@@ -57,8 +57,12 @@ async function tripFile() {
 
 async function openPlanner(key, trip) {
   const { mount, mergeRecords } = await import("./app.js");
+  const { createSync } = await import("./sync.js");
+  const profileKey = stateKey + "-profile";
+  const sync = createSync({encrypt:value=>encrypt(key,value),decrypt:value=>decrypt(key,value),merge:mergeRecords});
   const raw = localStorage.getItem(stateKey);
   let state;
+  let profile;
   let storageError = false;
   if (raw) {
     try {
@@ -67,8 +71,15 @@ async function openPlanner(key, trip) {
       storageError = true;
     }
   }
+  try {
+    const storedProfile=localStorage.getItem(profileKey);
+    if (storedProfile) profile=await decrypt(key,JSON.parse(storedProfile));
+  } catch {}
   mount(planner, trip, state, {
-    storageError,
+    storageError,profile,sync,
+    async saveProfile(value) {
+      localStorage.setItem(profileKey,JSON.stringify(await encrypt(key,value)));
+    },
     async save(value, restore) {
       const write = async () => {
         const current = localStorage.getItem(stateKey);

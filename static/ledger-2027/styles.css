@@ -88,3 +88,8 @@ meter { width:100%; accent-color:var(--green); }
 @media(max-width:420px) {
   .heading:has(.period-picker) { flex-wrap:wrap; }
 }
+
+#profile-form,#sync-form { display:grid; gap:.55rem; margin:.65rem 0; }
+#profile-form button,#sync-form button { justify-self:start; }
+#sync-status { font-size:.82rem; }
+#sync-status:empty { display:none; }
