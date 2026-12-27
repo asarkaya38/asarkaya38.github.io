@@ -1,6 +1,6 @@
 ﻿const YEAR = 2027;
 const CATEGORIES = ["Housing","Utilities","Internet","Phone","Auto insurance","Fuel & charging","Auto maintenance & registration","Parking & tolls","Groceries","Dining","Health","Fitness","Household","Shopping","Education","Subscriptions","Entertainment","Family support","Giving & gifts","Trips","Taxes & fees","Other"];
-const TABS = [["overview","📊","Overview"],["ledger","🧾","Ledger"],["bills","🗓️","Bills"],["review","📈","Trends"],["settings","⚙️","Settings"]];
+const TABS = [["overview","🏠","Overview"],["ledger","🧾","Ledger"],["bills","🗓️","Bills"],["stats","📊","Stats"],["settings","⚙️","Settings"]];
 const usd = value => new Intl.NumberFormat("en-US", {style:"currency",currency:"USD"}).format(value / 100);
 const lira = value => new Intl.NumberFormat("en-US", {style:"currency",currency:"TRY"}).format(value / 100);
 const html = value => String(value ?? "").replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]);
@@ -18,27 +18,7 @@ const shift = (date,days) => iso(Date.parse(date)+days*dayMs);
 const inRange = (date,[start,end]) => date >= start && date <= end;
 const monthRange = month => [dateFor(month,1),endOf(month)];
 
-function periodsFor(item) {
-  if (!item.coverMonths) return [[item.date,item.date,item.amount]];
-  const [year,month] = item.coverStart.split("-").map(Number);
-  return Array.from({length:item.coverMonths},(_,index) => {
-    const start = iso(Date.UTC(year,month-1+index,1));
-    const end = iso(Date.UTC(year,month+index,0));
-    const amount = Math.floor(item.amount*(index+1)/item.coverMonths)-Math.floor(item.amount*index/item.coverMonths);
-    return [start,end,amount];
-  });
-}
-
-function allocated(item,range) {
-  return periodsFor(item).reduce((sum,[start,end,amount]) => {
-    const from = Math.max(Date.parse(start),Date.parse(range[0]));
-    const to = Math.min(Date.parse(end),Date.parse(range[1]));
-    if (from > to) return sum;
-    const base = Date.parse(start);
-    const days = (Date.parse(end)-base)/dayMs+1;
-    return sum+Math.floor(amount*((to-base)/dayMs+1)/days)-Math.floor(amount*((from-base)/dayMs)/days);
-  },0);
-}
+const shortDate = date => new Intl.DateTimeFormat("en-US",{month:"short",day:"numeric",timeZone:"UTC"}).format(new Date(date));
 
 function pacificNow() {
   const parts = new Intl.DateTimeFormat("en-US",{timeZone:"America/Los_Angeles",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(new Date());
@@ -73,15 +53,14 @@ export function mergeRecords(local, incoming) {
 }
 
 function seedRecords(seed) {
-  const record = (id,name,category,date,amount,note="",coverStart="",coverMonths=0,status="planned") => ({
-    id,name,category,date,amount,note,coverStart,coverMonths,kind:"expense",status,who:"Household",
+  const record = (id,name,category,date,amount,note="") => ({
+    id,name,category,date,amount,note,kind:"expense",status:"planned",who:"Household",
     check:"",start:"",end:"",location:"",tryAmount:0,updated:0,rev:""
   });
   return [
     ...Array.from({length:12},(_,i) => seed.fixed.map(([name,category,amount],index) =>
       record("fixed-"+index+"-"+(i+1),name,category,dateFor(i+1,1),amount,"Date is a placeholder until confirmed."))).flat(),
-    ...seed.scheduled.map(row => record(...row)),
-    ...(seed.prepaid ?? []).map(row => record(...row,"paid"))
+    ...seed.scheduled.map(row => record(...row))
   ];
 }
 
@@ -127,13 +106,9 @@ export function mount(root, seed, saved, store) {
   const status = root.querySelector("#status");
   const dialog = root.querySelector("#entry");
   const entry = root.querySelector("#entry-form");
-  const baselineById = new Map(baseline.map(item=>[item.id,item]));
-  const all = () => mergeRecords(baseline,edits).filter(item => !item.deleted && item.kind!=="income")
-    .map(item=>({coverStart:baselineById.get(item.id)?.coverStart,coverMonths:baselineById.get(item.id)?.coverMonths,...item}));
+  const all = () => mergeRecords(baseline,edits).filter(item => !item.deleted && item.kind!=="income" && item.date.startsWith(YEAR+"-"));
   const monthly = () => all().filter(item => item.date.slice(0,7) === YEAR+"-"+pad(month));
   const spent = rows => rows.reduce((total,item) => total + (item.status !== "paid" ? 0 : item.kind === "refund" ? -item.amount : item.amount),0);
-  const service = (rows,range,status="paid") => rows.reduce((total,item) => total + (item.status===status ?
-    allocated(item,range)*(item.kind==="refund"?-1:1) : 0),0);
   function rangeFor() {
     if (period==="year") return [dateFor(1,1),endOf(12)];
     if (period==="day") return [anchor,anchor];
@@ -197,33 +172,33 @@ export function mount(root, seed, saved, store) {
 
   function overview() {
     const range = rangeFor();
-    const rows = all();
+    const rows = all().filter(item=>item.status==="paid" && inRange(item.date,range));
+    const upcoming = monthly().filter(item=>item.status==="planned").sort((a,b)=>a.date.localeCompare(b.date));
     return section("Overview",periodPicker()) + `
-      <p class="muted">${range.join(" – ")}</p>
-      <div class="metrics">${card("Cash spent",usd(spent(rows.filter(item=>inRange(item.date,range)))))}${card("Allocated cost",usd(service(rows,range)))}${card("Planned cost",usd(service(rows,range,"planned")))}</div>
+      <p class="muted">${rangeLabel(range)}</p>
+      <div class="metrics">${card("Spent",usd(spent(rows)))}</div>
       <div class="columns">
-        <section class="panel"><div class="heading"><h3>Allocated cost by category</h3></div>${breakdown(rows,range)}</section>
+        <section class="panel"><div class="heading"><h3>Upcoming in ${monthName(month)}</h3></div><ul class="rows">${upcoming.map(row).join("") || "<li>No upcoming entries.</li>"}</ul></section>
         <section class="panel"><div class="heading"><h3>${monthName(month)} checklist</h3></div><ul class="rows">${checkRows()}</ul></section>
       </div>`;
   }
 
-  function breakdown(rows,range) {
-    const amounts = CATEGORIES.map(name => [name,service(rows.filter(item=>item.category===name),range)]).filter(([,amount])=>amount!==0).sort((a,b)=>b[1]-a[1]);
+  const rangeLabel = ([start,end]) => start===end ? shortDate(start) : shortDate(start)+" – "+shortDate(end);
+
+  function bars(amounts,empty) {
     const max = Math.max(1,...amounts.map(([,value])=>Math.abs(value)));
-    return amounts.length ? `<ul class="breakdown">${amounts.map(([name,amount])=>`<li><div><span>${html(name)}</span><strong>${usd(amount)}</strong></div><meter min="0" max="${max}" value="${Math.abs(amount)}" aria-label="${html(name)}"></meter></li>`).join("")}</ul>` : '<p class="muted">Confirmed expenses will appear here.</p>';
+    return amounts.length ? `<ul class="breakdown">${amounts.map(([name,amount])=>`<li><div><span>${html(name)}</span><strong>${usd(amount)}</strong></div><meter min="0" max="${max}" value="${Math.abs(amount)}" aria-label="${html(name)}"></meter></li>`).join("")}</ul>` : `<p class="muted">${empty}</p>`;
   }
 
   function row(item) {
     const trip = item.location ? " · "+item.location : "";
     const dates = item.start ? " · "+item.start+(item.end?" to "+item.end:"") : "";
     const fx = item.tryAmount ? " · "+lira(item.tryAmount)+" received" : "";
-    return `<li><button class="entry-row" data-edit="${html(item.id)}"><span><strong>${html(item.name)}</strong><small>${html(item.date+" · "+item.category+trip+dates+fx)}</small>${
-      item.coverMonths?`<small>${item.coverMonths} months from ${html(item.coverStart)} · about ${usd(item.amount/item.coverMonths)}/mo</small>`:""
-    }</span><span class="row-amount">${usd(item.kind==="refund"?-item.amount:item.amount)}<small>${item.status==="planned"?"Planned":html(item.who)}</small></span></button></li>`;
+    return `<li><button class="entry-row" data-edit="${html(item.id)}"><span><strong>${html(item.name)}</strong><small>${html(item.date+" · "+item.category+trip+dates+fx)}</small></span><span class="row-amount">${usd(item.kind==="refund"?-item.amount:item.amount)}<small>${item.status==="planned"?"Upcoming":html(item.who)}</small></span></button></li>`;
   }
 
   function ledger() {
-    return section("Ledger",periodPicker()) + `<p class="muted">Includes payments in this period and bills with service allocated to it.</p><section class="panel"><div class="filters">
+    return section("Ledger",periodPicker()) + `<section class="panel"><div class="filters">
       <label>Search<input id="search" type="search" value="${html(filter)}" placeholder="Merchant, location or note"></label>
       <label>Category<select id="category-filter"><option value="">All categories</option>${categories(filterCategory)}</select></label>
       </div><ul class="rows ledger-rows"></ul></section>`;
@@ -232,7 +207,7 @@ export function mount(root, seed, saved, store) {
   function listLedger() {
     const range = rangeFor();
     const rows = all().filter(item=>
-      (inRange(item.date,range) || allocated(item,range)>0) &&
+      item.status==="paid" && inRange(item.date,range) &&
       (!filterCategory || item.category===filterCategory) &&
       (item.name+" "+item.note+" "+item.location).toLowerCase().includes(filter.toLowerCase()));
     view.querySelector(".ledger-rows").innerHTML = rows.sort((a,b)=>b.date.localeCompare(a.date)).map(row).join("") || '<li class="muted">No matching entries.</li>';
@@ -241,30 +216,39 @@ export function mount(root, seed, saved, store) {
   function bills() {
     const rows = monthly().filter(item=>item.status==="planned").sort((a,b)=>a.date.localeCompare(b.date));
     return section("Bills & reminders",picker()) + `<div class="columns">
-      <section class="panel"><h3>Planned payments</h3><p class="muted">Open a bill to check the date and amount and mark it paid.</p><ul class="rows">${rows.map(row).join("") || "<li>No planned payments.</li>"}</ul></section>
+      <section class="panel"><h3>Upcoming this month</h3><p class="muted">Open a bill to update the date and amount and mark it spent.</p><ul class="rows">${rows.map(row).join("") || "<li>No upcoming entries.</li>"}</ul></section>
       <section class="panel"><h3>Month-end checklist</h3><ul class="rows">${checkRows()}</ul>
         <p class="muted">Calendar alerts fire at 10 PM Pacific on each month’s last day. The ledger shows which items are still missing.</p><button data-calendar>Download calendar alerts</button></section>
       </div>`;
   }
 
-  function review() {
-    const rows = all();
-    const months = Array.from({length:12},(_,i)=>{
-      const range = monthRange(i+1);
-      return {name:monthName(i+1),cash:spent(rows.filter(item=>inRange(item.date,range))),
-        cost:service(rows,range),planned:service(rows,range,"planned")};
-    });
-    const max = Math.max(1,...months.flatMap(item=>[Math.abs(item.cash),Math.abs(item.cost),Math.abs(item.planned)]));
-    return section("Spending trends")+`<section class="panel"><h3>2027 by month</h3>
-      <p class="muted">Cash uses the payment date. Allocated cost spreads confirmed prepaid bills over their service months. Planned amounts are shown separately.</p>
-      <div class="trend-legend"><span class="cash">Cash paid</span><span class="cost">Allocated</span><span class="planned">Planned</span></div>
-      <ul class="trends">${months.map(item=>`<li><strong>${item.name}</strong><div>${["cash","cost","planned"].map(key=>
-        `<div class="trend-bar ${key}"><meter min="0" max="${max}" value="${Math.abs(item[key])}" aria-label="${item.name} ${key}"></meter><span>${usd(item[key])}</span></div>`).join("")}</div></li>`).join("")}</ul></section>`;
+  function stats() {
+    const range = rangeFor();
+    const rows = all().filter(item=>item.status==="paid" && inRange(item.date,range));
+    const categories = CATEGORIES.map(name=>[name,spent(rows.filter(item=>item.category===name))])
+      .filter(([,amount])=>amount!==0).sort((a,b)=>b[1]-a[1]);
+    const buckets = [];
+    if (period==="year") {
+      for (let i=1;i<=12;i++) buckets.push([monthName(i),monthRange(i)]);
+    } else if (period==="week" || period==="month") {
+      for (let start=range[0];start<=range[1];) {
+        const length = period==="week" ? 1 : 7-(new Date(start).getUTCDay()+6)%7;
+        const stop = shift(start,length-1);
+        const bucket = [start,stop>range[1]?range[1]:stop];
+        buckets.push([rangeLabel(bucket),bucket]);
+        start=shift(bucket[1],1);
+      }
+    }
+    return section("Stats",periodPicker())+`<p class="muted">${rangeLabel(range)}</p>
+      <div class="metrics">${card("Spent",usd(spent(rows)))}</div>
+      <div class="columns"><section class="panel"><h3>Spending by category</h3>${bars(categories,"No spending logged for this period.")}</section>${
+        buckets.length?`<section class="panel"><h3>Spending by ${period==="year"?"month":period==="month"?"week":"day"}</h3>${bars(buckets.map(([name,bucket])=>[name,spent(rows.filter(item=>inRange(item.date,bucket)))]),"")}</section>`:""
+      }</div>`;
   }
 
   function settings() {
     return section("Settings")+`<div class="columns">
-      <section class="panel"><h3>Share between phones</h3><p>Export an encrypted file and open it in the ledger on the other phone. Import merges both sets of entries. For edits to the same entry, the most recent timestamp wins. Export back to the first phone to complete the exchange.</p>
+      <section class="panel"><h3>Encrypted backups</h3><p>Entries live in this browser. Export a backup before clearing browser data or switching phones. To combine entries from two phones, import the other phone’s backup. For edits to the same entry, the latest edit wins.</p>
       <button data-backup>Export encrypted backup</button>
       <form id="import-form"><label>Encrypted backup<input name="backup" type="file" accept=".json,application/json" required></label><button>Merge backup</button></form></section>
       <section class="panel"><h3>Device access</h3><p>Each browser stores an encrypted copy. Back it up before clearing browser data or changing phones.</p><button data-lock>Lock this device</button></section>
@@ -273,8 +257,8 @@ export function mount(root, seed, saved, store) {
 
   function render() {
     root.querySelectorAll("[data-tab]").forEach(button=>button.setAttribute("aria-pressed",button.dataset.tab===tab));
-    view.innerHTML = `<div class="action-bar"><button class="primary" data-add>＋ Add entry</button></div>`+
-      ({overview,ledger,bills,review,settings})[tab]();
+    view.innerHTML = (["overview","ledger","bills"].includes(tab)?`<div class="action-bar"><button class="primary" data-add>＋ Add entry</button></div>`:"")+
+      ({overview,ledger,bills,stats,settings})[tab]();
     if (tab==="ledger") listLedger();
     showDeadline();
   }
@@ -283,24 +267,23 @@ export function mount(root, seed, saved, store) {
     const chosen = seed.checks.find(option=>option.id===(check || item.check));
     const today = pacificNow().date;
     const date = item.date || (chosen?endOf(month):["day","week"].includes(period)?anchor:today.startsWith(YEAR+"-"+pad(month))?today:dateFor(month,1));
+    const upcoming = item.id ? item.status==="planned" : tab==="bills" && !chosen;
+    const note = [item.note,item.coverMonths?item.coverMonths+" service months from "+item.coverStart:""].filter(Boolean).join("\n");
     entry.dataset.id = item.id || "";
     entry.innerHTML = `<div class="heading"><h2>${item.id?"Edit entry":"Add entry"}</h2><button type="button" data-close aria-label="Close">✕</button></div>
       <div class="fields">
         <label class="wide">Name or merchant<input name="name" required maxlength="120" value="${html(item.name || chosen?.name)}" placeholder="Store, bill or trip"></label>
         <label>Type<select name="kind">${[["expense","Expense"],["refund","Refund"]].map(([key,label])=>`<option value="${key}" ${item.kind===key?"selected":""}>${label}</option>`).join("")}</select></label>
-        <label>Status<select name="status"><option value="paid">Confirmed</option><option value="planned" ${item.status==="planned"?"selected":""}>Planned</option></select></label>
-        <label>Payment date<input name="date" type="date" min="${YEAR-1}-01-01" max="${YEAR}-12-31" value="${date}" required></label>
+        <label>Status<select name="status"><option value="paid">Spent</option><option value="planned" ${upcoming?"selected":""}>Upcoming</option></select></label>
+        <label><span id="date-label">${upcoming?"Expected date":"Spending date"}</span><input name="date" type="date" min="${YEAR}-01-01" max="${YEAR}-12-31" value="${date}" required></label>
         <label>Amount in USD<input name="amount" type="number" inputmode="decimal" min=".01" max="9999999.99" step=".01" required value="${item.amount?item.amount/100:""}"></label>
         <label>Category<select name="category">${categories(item.category || chosen?.category || "Groceries")}</select></label>
         <label>Paid by / received by<select name="who">${["Household","Me","My spouse"].map(name=>`<option ${item.who===name?"selected":""}>${name}</option>`).join("")}</select></label>
-        <div id="coverage-fields" class="wide fields"><label>First service month<input name="coverStart" type="month" value="${html(item.coverStart)}"></label>
-        <label>Months of service<input name="coverMonths" type="number" min="1" max="36" step="1" value="${item.coverMonths||""}"></label>
-        <p class="wide muted">Fill both fields to spread this bill across service months.</p></div>
         <label class="wide">Month-end checklist<select name="check"><option value="">None</option>${seed.checks.map(option=>`<option value="${html(option.id)}" ${chosen?.id===option.id?"selected":""}>${html(option.name)}</option>`).join("")}</select></label>
         <div id="fx-fields" class="wide"><label>Amount received in TRY<input name="tryAmount" type="number" inputmode="decimal" min=".01" max="9999999.99" step=".01" value="${item.tryAmount?item.tryAmount/100:""}"></label><p class="muted" id="fx-hint"></p></div>
         <div id="trip-fields" class="wide fields"><label class="wide">Trip location<input name="location" maxlength="120" value="${html(item.location)}"></label>
         <label>Trip starts<input name="start" type="date" value="${html(item.start)}"></label><label>Trip ends<input name="end" type="date" value="${html(item.end)}"></label></div>
-        <label class="wide">Notes<textarea name="note" rows="2" maxlength="1200">${html(item.note)}</textarea></label>
+        <label class="wide">Notes<textarea name="note" rows="3" maxlength="1200">${html(note)}</textarea></label>
       </div><div class="dialog-actions"><button class="primary">Save entry</button>${item.id?'<button type="button" class="danger" data-delete>Delete</button>':""}</div>`;
     syncEntryFields();
     dialog.showModal();
@@ -312,10 +295,7 @@ export function mount(root, seed, saved, store) {
     entry.querySelector("#fx-fields").hidden = fields.category.value!=="Family support" && !check?.tryCents;
     entry.querySelector("#fx-hint").textContent = check?.tryCents ? "Reference target "+lira(check.tryCents)+". Enter what was actually received." : "";
     entry.querySelector("#trip-fields").hidden = fields.category.value!=="Trips";
-    entry.querySelector("#coverage-fields").hidden = fields.kind.value!=="expense";
-    const hasCoverage = fields.kind.value==="expense" && Boolean(fields.coverStart.value || fields.coverMonths.value);
-    fields.coverStart.required = hasCoverage;
-    fields.coverMonths.required = hasCoverage;
+    entry.querySelector("#date-label").textContent = fields.status.value==="planned"?"Expected date":"Spending date";
   }
 
   entry.addEventListener("change",syncEntryFields);
@@ -329,8 +309,6 @@ export function mount(root, seed, saved, store) {
       id:entry.dataset.id || crypto.randomUUID(),updated:Date.now(),rev:crypto.randomUUID(),
       name:get("name"),date:get("date"),amount:cents(get("amount")),kind:get("kind"),status:get("status"),
       category,who:get("who"),note:get("note"),check:get("check"),
-      coverStart:get("kind")==="expense"?get("coverStart"):"",
-      coverMonths:get("kind")==="expense"?Number(get("coverMonths")):0,
       tryAmount:entry.querySelector("#fx-fields").hidden?0:cents(get("tryAmount")),
       start:trip?get("start"):"",end:trip?get("end"):"",location:trip?get("location"):""
     };
