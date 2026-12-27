@@ -36,6 +36,7 @@ function validRecord(record) {
   if (!["expense","refund","income"].includes(record.kind) || !["planned","paid","prepaid"].includes(record.status)) return false;
   return ["name","category","who","note","check","start","end","location"].every(key => typeof record[key] === "string") &&
     record.name.trim() !== "" && CATEGORIES.includes(record.category) &&
+    (record.place === undefined || (typeof record.place === "string" && record.place.length <= 100)) &&
     (!record.tryAmount || positive(record.tryAmount)) &&
     (!record.start || dateValid(record.start)) && (!record.end || dateValid(record.end)) &&
     (!record.start || !record.end || record.start <= record.end);
@@ -266,7 +267,8 @@ export function mount(root, seed, saved, store) {
     const dates = item.start ? " · "+item.start+(item.end?" to "+item.end:"") : "";
     const fx = item.tryAmount ? " · "+lira(item.tryAmount)+" received" : "";
     const author=seed.members?.includes(item.who)?"Logged by "+item.who:"";
-    return `<li><button class="entry-row" data-edit="${html(item.id)}"><span><strong>${html(item.name)}</strong><small>${html(item.date+" · "+item.category+trip+dates+fx)}</small></span><span class="row-amount">${usd(item.kind==="refund"?-item.amount:item.amount)}<small>${item.status==="prepaid"&&!isSpent(item)?"Prepaid · scheduled":!isSpent(item)?"Upcoming":html(author)}</small></span></button></li>`;
+    const place=item.place && item.place.toLowerCase()!==item.name.toLowerCase()?" · "+item.place:"";
+    return `<li><button class="entry-row" data-edit="${html(item.id)}"><span><strong>${html(item.name)}</strong><small>${html(item.date+" · "+item.category+place+trip+dates+fx)}</small></span><span class="row-amount">${usd(item.kind==="refund"?-item.amount:item.amount)}<small>${item.status==="prepaid"&&!isSpent(item)?"Prepaid · scheduled":!isSpent(item)?"Upcoming":html(author)}</small></span></button></li>`;
   }
 
   function ledger() {
@@ -281,7 +283,7 @@ export function mount(root, seed, saved, store) {
     const rows = all().filter(item=>
       isSpent(item) && inRange(item.date,range) &&
       (!filterCategory || item.category===filterCategory) &&
-      (item.name+" "+item.note+" "+item.location).toLowerCase().includes(filter.toLowerCase()));
+      [item.name,item.note,item.location,item.place].join(" ").toLowerCase().includes(filter.toLowerCase()));
     view.querySelector(".ledger-rows").innerHTML = rows.sort((a,b)=>b.date.localeCompare(a.date)).map(row).join("") || '<li class="muted">No matching entries.</li>';
   }
 
@@ -372,12 +374,43 @@ export function mount(root, seed, saved, store) {
         <label>Trip starts<input name="start" type="date" value="${html(item.start)}"></label><label>Trip ends<input name="end" type="date" value="${html(item.end)}"></label></div>
         <label class="wide">Notes<textarea name="note" rows="3" maxlength="1200">${html(note)}</textarea></label>
       </div><div class="dialog-actions"><button class="primary">Save entry</button>${item.id?'<button type="button" class="danger" data-delete>Delete</button>':""}</div>`;
+    loadPlaces(item.place);
     syncEntryFields();
     dialog.showModal();
   }
 
+  function loadPlaces(selected="") {
+    const category=entry.elements.category.value;
+    const defaults=seed.places?.[category];
+    const field=entry.querySelector("#place-fields");
+    if (!defaults) {
+      field?.remove();
+      return;
+    }
+    const options=new Map();
+    for (const name of [...defaults,...all().filter(item=>item.category===category).map(item=>item.place)]) {
+      if (name && !options.has(name.toLowerCase())) options.set(name.toLowerCase(),name);
+    }
+    const label=category==="Groceries"?"Store":"Station or charger";
+    const markup=`<div id="place-fields" class="wide fields">
+      <label class="wide">${label}<select name="place"><option value="">Choose a place (optional)</option>${[...options.values()].map(name=>
+        `<option value="place:${html(name)}" ${name.toLowerCase()===selected.toLowerCase()?"selected":""}>${html(name)}</option>`).join("")}<option value="new">Add a new place…</option></select></label>
+      <label class="wide" id="new-place" hidden>New place<input name="newPlace" maxlength="100"></label>
+    </div>`;
+    if (field) field.outerHTML=markup;
+    else entry.elements.category.closest("label").insertAdjacentHTML("afterend",markup);
+  }
+
   function syncEntryFields() {
     const fields = entry.elements;
+    const selected=fields.place?.value || "";
+    const custom=selected==="new";
+    if (fields.newPlace) {
+      fields.newPlace.closest("label").hidden=!custom;
+      fields.newPlace.disabled=!custom;
+      fields.newPlace.required=custom;
+    }
+    fields.name.required=!selected;
     const check = seed.checks.find(item=>item.id===fields.check.value);
     entry.querySelector("#fx-fields").hidden = fields.category.value!=="Family support" && !check?.tryCents;
     entry.querySelector("#fx-hint").textContent = check?.tryCents ? "Reference target "+lira(check.tryCents)+". Enter what was actually received." : "";
@@ -385,18 +418,23 @@ export function mount(root, seed, saved, store) {
     entry.querySelector("#date-label").textContent = fields.status.value==="planned"?"Expected date":"Spending date";
   }
 
-  entry.addEventListener("change",syncEntryFields);
+  entry.addEventListener("change",event=>{
+    if (event.target.name==="category") loadPlaces();
+    syncEntryFields();
+  });
   entry.addEventListener("submit",async event=>{
     event.preventDefault();
     const fields = new FormData(entry);
     const get = name => fields.get(name).trim();
     const category = get("category");
+    const selected=seed.places?.[category] ? fields.get("place") || "" : "";
+    const place=selected==="new" ? get("newPlace") : selected.slice(6);
     const trip = category==="Trips";
     const old = all().find(item=>item.id===entry.dataset.id);
     const author=profile || get("profile");
     const record = {
       id:entry.dataset.id || crypto.randomUUID(),updated:Date.now(),rev:crypto.randomUUID(),
-      name:get("name"),date:get("date"),amount:cents(get("amount")),kind:get("kind"),status:get("status"),
+      name:get("name") || place,date:get("date"),amount:cents(get("amount")),kind:get("kind"),status:get("status"),place,
       category,who:old?.updated ? old.who : author,note:get("note"),check:get("check"),
       tryAmount:entry.querySelector("#fx-fields").hidden?0:cents(get("tryAmount")),
       start:trip?get("start"):"",end:trip?get("end"):"",location:trip?get("location"):""
