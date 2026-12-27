@@ -108,6 +108,8 @@ export function mount(root, seed, saved, store) {
   let syncMessage = "Sync is off on this device.";
   let syncReady = false;
   let redrawPending = false;
+  let googleSignIn;
+  let preparingGoogle;
   let profile = seed.members?.includes(store.profile) ? store.profile : "";
   root.innerHTML = `
     <header><div class="wrap brand"><span aria-hidden="true">◈</span><div><h1 tabindex="-1">Household Ledger</h1><p>${YEAR} · Household expenses</p></div></div></header>
@@ -148,6 +150,20 @@ export function mount(root, seed, saved, store) {
     syncStatus.textContent=store.sync.connected()?message:"";
     const label=view.querySelector("#sync-detail");
     if (label) label.textContent=message;
+  }
+
+  function enableGoogleButton() {
+    const button=view.querySelector("[data-google]");
+    if (!button) return;
+    if (googleSignIn) { button.disabled=false; return; }
+    preparingGoogle ??= store.prepareGoogleSignIn(seed.firebase).then(callback=>{
+      googleSignIn=callback;
+      const current=view.querySelector("[data-google]");
+      if (current) current.disabled=false;
+    }).catch(()=>{
+      preparingGoogle=null;
+      syncLabel("Google sign-in could not load. Check your connection and reopen Settings.");
+    });
   }
 
   async function syncNow() {
@@ -303,17 +319,13 @@ export function mount(root, seed, saved, store) {
   }
 
   function settings() {
+    const signedProfile=store.sync.connected() && store.sync.profile();
     return section("Settings")+`<div class="columns">
-      <section class="panel"><h3>This device</h3><form id="profile-form"><label>Log entries as<select name="profile" required><option value="">Choose your name</option>${members()}</select></label><button>Save profile</button></form>
+      <section class="panel"><h3>This device</h3>${signedProfile?`<p>Logging as ${html(signedProfile)}.</p>`:`<form id="profile-form"><label>Log entries as<select name="profile" required><option value="">Choose your name</option>${members()}</select></label><button>Save profile</button></form>`}
       <button data-lock>Lock this device</button></section>
       <section class="panel"><h3>Shared ledger</h3><p id="sync-detail">${html(syncMessage)}</p>
-      ${store.sync.connected()?'<button data-sync-now>Sync now</button> <button data-disconnect>Disconnect</button>':`<details><summary>Connect this device</summary>
-        <p>Use a private Firebase database set up for this household ledger. Sign in with your own Firebase account.</p>
-        <form id="sync-form"><label>Database URL<input name="database" type="url" required></label>
-        <label>Firebase web API key<input name="apiKey" required autocomplete="off"></label>
-        <label>Account email<input name="email" type="email" autocomplete="username" required></label>
-        <label>Account password<input name="password" type="password" autocomplete="current-password" required></label>
-        <button class="primary">Connect</button></form></details>`}
+      ${store.sync.connected()?'<button data-sync-now>Sync now</button> <button data-disconnect>Disconnect</button>':seed.firebase?
+        '<button class="primary" data-google disabled>Connect with Google</button>':'<p>Shared sync is awaiting setup.</p>'}
       </section>
       <section class="panel"><h3>Encrypted backups</h3><p>Export a backup before clearing browser data. You can also merge an encrypted backup from another device.</p>
       <button data-backup>Export encrypted backup</button>
@@ -328,12 +340,13 @@ export function mount(root, seed, saved, store) {
     view.innerHTML = (["overview","ledger","bills"].includes(tab)?`<div class="action-bar"><button class="primary" data-add>＋ Add entry</button></div>`:"")+
       ({overview,ledger,bills,stats,settings})[tab]();
     if (tab==="ledger") listLedger();
+    if (tab==="settings") enableGoogleButton();
     showDeadline();
   }
 
   function redrawWhenIdle() {
     if (!redrawPending || dialog.open || view.querySelector("input:focus, select:focus, textarea:focus") ||
-        view.querySelector("#sync-form button:disabled")) return;
+        (view.querySelector("[data-google]:disabled") && googleSignIn)) return;
     render();
   }
 
@@ -424,6 +437,23 @@ export function mount(root, seed, saved, store) {
     else if (data.edit) { const item=all().find(row=>row.id===data.edit); if (item) openEntry(item); }
     else if (data.check) openEntry({},data.check);
     else if ("close" in data) dialog.close();
+    else if ("google" in data && googleSignIn) {
+      button.disabled=true;
+      syncLabel("Waiting for Google sign-in…");
+      try {
+        const auth=await googleSignIn();
+        const member=seed.syncMembers?.[auth.email?.toLowerCase()];
+        if (!seed.members?.includes(member)) throw new Error("Use one of the two household Google accounts.");
+        await store.sync.accept(seed.firebase.databaseURL,seed.firebase.apiKey,auth,member);
+        profile=member;
+        await store.saveProfile(member).catch(()=>{});
+        syncReady=true;
+        syncLabel("Connected. Syncing…");
+        render();
+        void syncNow();
+      } catch (error) { syncLabel(error.code?.startsWith("auth/")?"Could not sign in with Google. Reopen Settings and try again.":error.message); }
+      finally { button.disabled=false; }
+    }
     else if ("syncNow" in data) void syncNow();
     else if ("disconnect" in data) {
       try { store.sync.disconnect(); syncLabel("Sync is off on this device."); render(); }
@@ -453,23 +483,6 @@ export function mount(root, seed, saved, store) {
       catch { status.textContent="Could not save the device profile."; }
       return;
     }
-    if (event.target.id==="sync-form") {
-      const form=event.target;
-      const fields=Object.fromEntries(new FormData(form));
-      const button=form.querySelector("button");
-      button.disabled=true;
-      syncLabel("Connecting…");
-      try {
-        await store.sync.connect(fields);
-        syncReady=true;
-        form.reset();
-        syncLabel("Connected. Syncing…");
-        render();
-        void syncNow();
-      } catch (error) { syncLabel(error.message); }
-      finally { form.elements.password.value=""; button.disabled=false; }
-      return;
-    }
     if (event.target.id!=="import-form") return;
     try {
       const backup = new FormData(event.target).get("backup");
@@ -496,7 +509,13 @@ export function mount(root, seed, saved, store) {
   view.addEventListener("focusout",()=>setTimeout(redrawWhenIdle,0));
   store.sync.restore().then(connected=>{
     syncReady=true;
-    if (connected) { syncLabel("Connected. Syncing…"); if (tab==="settings") render(); void syncNow(); }
+    if (connected) {
+      const signedProfile=store.sync.profile();
+      if (seed.members?.includes(signedProfile)) profile=signedProfile;
+      syncLabel("Connected. Syncing…");
+      if (tab==="settings") render();
+      void syncNow();
+    }
   }).catch(()=>syncLabel("Could not restore sync. Reconnect in Settings."));
   setInterval(()=>{ if (document.visibilityState==="visible") void syncNow(); },8000);
   window.addEventListener("online",()=>void syncNow());

@@ -34,22 +34,17 @@ export function createSync({encrypt,decrypt,merge}) {
     return connected();
   }
 
-  async function connect({database,apiKey,email,password}) {
+  async function accept(database,apiKey,auth,profile) {
     const url=endpoint(database);
     const probe=await request(url);
     if (![401,403].includes(probe.status)) throw new Error("The database must deny unauthenticated reads before connecting.");
-    const authUrl="https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key="+encodeURIComponent(apiKey);
-    const signed=await request(authUrl,{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({email,password,returnSecureToken:true})});
-    if (!signed.ok) throw new Error("Firebase sign-in failed. Check the account and project settings.");
-    const auth=await signed.json();
     url.searchParams.set("auth",auth.idToken);
     const access=await request(url,{headers:{"X-Firebase-ETag":"true"}});
     if (!access.ok) throw new Error("This account does not have access to the household ledger.");
     if (access.status!==200 || !access.headers.get("etag")) throw new Error("The database did not return a revision.");
     const existing=await access.json();
     if (existing!==null) await decrypt(existing);
-    const value={database,apiKey,refresh:auth.refreshToken};
+    const value={database,apiKey,refresh:auth.refreshToken,profile};
     await remember(value);
     generation++;
     session=value;
@@ -116,5 +111,28 @@ export function createSync({encrypt,decrypt,merge}) {
     session=null;
     token=null;
   }
-  return {connect,restore,exchange,connected,disconnect};
+  return {accept,restore,exchange,connected,disconnect,profile:()=>session?.profile};
+}
+
+export async function prepareGoogleSignIn(config) {
+  const base="https://www.gstatic.com/firebasejs/13.5.1/";
+  const [{initializeApp},firebase]=await Promise.all([
+    import(base+"firebase-app.js"),import(base+"firebase-auth.js")
+  ]);
+  const app=initializeApp(config,"household-ledger");
+  const auth=firebase.initializeAuth(app,{
+    persistence:firebase.inMemoryPersistence,popupRedirectResolver:firebase.browserPopupRedirectResolver
+  });
+  const provider=new firebase.GoogleAuthProvider();
+  provider.setCustomParameters({prompt:"select_account"});
+  return async () => {
+    const {user}=await firebase.signInWithPopup(auth,provider);
+    try {
+      const token=await user.getIdTokenResult();
+      return {email:user.email,idToken:token.token,refreshToken:user.refreshToken,
+        expiresIn:(Date.parse(token.expirationTime)-Date.now())/1000};
+    } finally {
+      await firebase.signOut(auth);
+    }
+  };
 }

@@ -1,30 +1,17 @@
-﻿# Household ledger sync setup
+﻿# Household ledger sync
 
-Use a dedicated Firebase project so the household ledger can have its own access rules. Enable email/password authentication and create one account for each person. Create a Realtime Database in locked mode.
+The ledger uses Google sign-in and a separate path in the existing Firebase Realtime Database. The project stays on Spark with billing disabled. Each household member opens **Settings → Connect with Google** and chooses their own account once per browser. The app remembers the connection in encrypted browser storage and uses the account to label new entries.
 
-In the database Rules tab, replace BOTH placeholders with the two accounts' Firebase Authentication user UIDs. Publish these rules. The database accepts an encrypted envelope only at the ledger path and denies other reads and writes.
+The ledger sends encrypted entries after a save and checks for incoming changes while open. Offline edits stay on the device until the connection returns. **Settings → Disconnect** removes the saved session on that browser. Locking the ledger hides its data and requires the shared ledger password to unlock a device again.
 
-```json
-{
-  "rules": {
-    ".read": false,
-    ".write": false,
-    "household-ledger-2027": {
-      ".read": "auth != null && (auth.uid === 'FIRST_UID' || auth.uid === 'SECOND_UID')",
-      ".write": "auth != null && (auth.uid === 'FIRST_UID' || auth.uid === 'SECOND_UID') && newData.exists()",
-      ".validate": "newData.hasChildren(['v', 'iv', 'ct'])",
-      "v": { ".validate": "newData.val() === 1" },
-      "iv": { ".validate": "newData.isString() && newData.val().length === 16" },
-      "ct": { ".validate": "newData.isString()" },
-      "$other": { ".validate": false }
-    }
-  }
-}
-```
+## Configure a deployment
 
-In the ledger, open **Settings → Shared ledger → Connect this device**. Enter the database HTTPS URL, the Firebase project Web API key, and that person's Firebase email and password. Repeat on the second device. In Settings, save each device's author name. The app pushes changes after saving and checks for incoming edits while open. Each browser keeps its encrypted local copy for offline use.
+1. Register a Firebase Web App, enable Google sign-in, and authorize the deployed site's domain. Preserve existing providers and authorized domains.
+2. Add a separate `household-ledger-2027` branch to the database rules. Keep the existing trip branches and root access rules. Allow reads and writes on the ledger branch only if the Firebase token uses `google.com`, the email is verified, and the email is one of the two household accounts. Validate the version, IV, and ciphertext fields and reject extra fields.
+3. In the ignored ledger seed, set `firebase` to the Firebase Web App configuration, including `databaseURL`, and set `syncMembers` to the lowercase email-to-profile mapping. Re-encrypt with `tools/encrypt-ledger.cjs` using the existing ledger password and salt.
+4. Verify anonymous requests to the ledger path fail, both household identities can exchange encrypted edits, and the previously deployed trip rules match.
 
-The database URL, account credentials, and household member names belong outside this repo. The browser uses the ledger password to unlock the local encryption key and the Firebase account to authenticate access to the shared ciphertext. The Firebase account password is sent to Firebase Authentication at sign-in and is never saved by the app.
+Do not put account addresses, access tokens, or plaintext ledger data in Git. Firebase Auth controls who can access the shared ciphertext. The ledger password unlocks the data encryption key on each device.
 
-[Firebase Authentication setup](https://firebase.google.com/docs/auth/web/password-auth)
+[Firebase Google sign-in](https://firebase.google.com/docs/auth/web/google-signin)
 [Realtime Database security rules](https://firebase.google.com/docs/database/security)
