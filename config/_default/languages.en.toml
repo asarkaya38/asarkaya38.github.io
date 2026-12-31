@@ -9,7 +9,7 @@ isoCode = "en"
 rtl = false
 dateFormat = "2 January 2006"
 logo = "img/logo.jpg"
-description = "Embodied AI research, humanoids, VLA models, and independent technical advisory."
+description = "Embodied AI research, humanoids, and VLA models."
 
 [params.author]
 name = "Ahmet Semi Asarkaya"

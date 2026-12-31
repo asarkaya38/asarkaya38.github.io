@@ -1,6 +1,6 @@
 ---
 title: Home
-description: Embodied AI research and independent technical advisory — humanoids, VLA models, and due diligence.
+description: Embodied AI research — humanoids, VLA models, and deployment.
 ---
 
 My work sits at the boundary of **scaling embodied intelligence** and **making that scaling legible** to a non-technical audience: from pretraining and fine-tuning VLAs through structured evaluations on real hardware to assess whether a robotics stack is actually deployment-ready.
@@ -14,9 +14,6 @@ Imitation learning at scale; VLA pretraining and fine-tuning, Reinforcement Lear
 
 **Systems & deployment**  
 Sim-to-real transfer, automated evaluation loops, and data-quality pipelines that connect messy tele-op and fleet logs to models you can trust enough to run unattended.
-
-**Independent technical advisory**  
-Technical due diligence, maturity workshops, and strategic advisory for VCs/PEs and expert networks (independent of any employer). See the [Advisory](/advisory/) page for scope, disclaimer, and representative client channels.
 
 ### On the horizon
 

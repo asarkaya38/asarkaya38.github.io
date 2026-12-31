@@ -1,9 +1,4 @@
 [[main]]
-name = "Advisory"
-pageRef = "advisory"
-weight = 20
-
-[[main]]
 name = "Technical Insights"
 pageRef = "insights"
 weight = 30
