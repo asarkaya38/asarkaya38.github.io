@@ -93,3 +93,6 @@ meter { width:100%; accent-color:var(--green); }
 #profile-form button { justify-self:start; }
 #sync-status { font-size:.82rem; }
 #sync-status:empty { display:none; }
+.sync-banner { display:flex; align-items:center; justify-content:space-between; gap:.6rem; padding:.45rem .65rem; margin-bottom:.7rem; border:1px solid var(--line); border-radius:.65rem; background:var(--card); }
+.sync-banner #sync-status { margin:0; }
+.sync-banner button { flex:none; min-height:2rem; font-size:.8rem; padding:.2rem .45rem; }

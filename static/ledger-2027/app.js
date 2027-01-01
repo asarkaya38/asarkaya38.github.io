@@ -105,7 +105,7 @@ export function mount(root, seed, saved, store) {
   let profile = seed.members?.includes(store.profile) ? store.profile : "";
   root.innerHTML = `
     <header><div class="wrap brand"><span aria-hidden="true">◈</span><div><h1 tabindex="-1">Household Ledger</h1><p>${YEAR} · Household expenses</p></div></div></header>
-    <main class="wrap"><p id="status" role="status"></p><p id="sync-status" class="muted"></p><div id="deadline"></div><div id="view"></div></main>
+    <main class="wrap"><p id="status" role="status"></p><div class="sync-banner"><p id="sync-status" class="muted" role="status"></p><button type="button" data-sync-settings>Sync settings</button></div><div id="deadline"></div><div id="view"></div></main>
     <nav aria-label="Ledger sections"><div class="wrap">${TABS.map(([id,icon,label]) => `<button data-tab="${id}"><span aria-hidden="true">${icon}</span>${label}</button>`).join("")}</div></nav>
     <dialog id="entry"><form id="entry-form"></form></dialog>`;
   const view = root.querySelector("#view");
@@ -139,7 +139,7 @@ export function mount(root, seed, saved, store) {
 
   function syncLabel(message) {
     syncMessage=message;
-    syncStatus.textContent=store.sync.connected()?message:"";
+    syncStatus.textContent=message;
     const label=view.querySelector("#sync-detail");
     if (label) label.textContent=message;
   }
@@ -169,7 +169,6 @@ export function mount(root, seed, saved, store) {
       if (!store.sync.connected()) return;
       const merged=mergeRecords(edits,remote);
       if (merged.length!==edits.length || merged.some((item,i)=>item!==edits[i])) {
-        edits=merged;
         const write=async () => {
           const saved=await store.save({v:1,records:merged});
           edits=mergeRecords(edits,saved.records);
@@ -181,8 +180,12 @@ export function mount(root, seed, saved, store) {
         redrawWhenIdle();
       }
       syncLabel("Synced · "+new Date().toLocaleTimeString([], {hour:"numeric",minute:"2-digit"}));
-    } catch {
-      if (store.sync.connected()) syncLabel("Sync paused. Edits stay on this device; reconnect in Settings if it persists.");
+    } catch (error) {
+      if (store.sync.connected()) {
+        const detail=error instanceof TypeError ? "Check your internet connection." :
+          error.name==="TimeoutError" || error.name==="AbortError" ? "The connection timed out." : error.message;
+        syncLabel("Sync paused. "+detail+" Edits are kept on this device.");
+      }
     } finally {
       syncRunning=false;
       if (syncAgain) { syncAgain=false; void syncNow(); }
@@ -203,7 +206,10 @@ export function mount(root, seed, saved, store) {
         edits = mergeRecords(edits,merged.records);
         recovered = true;
         status.textContent = "Saved on this device.";
-        void syncNow();
+        if (store.sync.connected()) {
+          syncLabel("Uploading saved changes…");
+          void syncNow();
+        }
       } catch {
         status.textContent = "Save failed. Export an encrypted backup before leaving this page.";
       }
@@ -460,7 +466,7 @@ export function mount(root, seed, saved, store) {
     const button = event.target.closest("button");
     if (!button) return;
     const data = button.dataset;
-    if (data.tab) { tab=data.tab; render(); window.scrollTo(0,0); }
+    if (data.tab || "syncSettings" in data) { tab=data.tab || "settings"; render(); window.scrollTo(0,0); }
     else if (data.reviewMonth) { month=Number(data.reviewMonth); tab="bills"; render(); }
     else if ("add" in data) openEntry();
     else if (data.edit) { const item=all().find(row=>row.id===data.edit); if (item) openEntry(item); }
@@ -536,6 +542,7 @@ export function mount(root, seed, saved, store) {
   render();
   dialog.addEventListener("close",redrawWhenIdle);
   view.addEventListener("focusout",()=>setTimeout(redrawWhenIdle,0));
+  syncLabel("Checking sync connection…");
   store.sync.restore().then(connected=>{
     syncReady=true;
     if (connected) {
@@ -544,7 +551,7 @@ export function mount(root, seed, saved, store) {
       syncLabel("Connected. Syncing…");
       if (tab==="settings") render();
       void syncNow();
-    }
+    } else syncLabel("Sync is off. Connect with Google to share expenses.");
   }).catch(()=>syncLabel("Could not restore sync. Reconnect in Settings."));
   setInterval(()=>{ if (document.visibilityState==="visible") void syncNow(); },8000);
   window.addEventListener("online",()=>void syncNow());

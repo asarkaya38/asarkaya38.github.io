@@ -69,7 +69,10 @@ export function createSync({encrypt,decrypt,branch="household-ledger-2027",syncK
       method:"POST",body:new URLSearchParams({grant_type:"refresh_token",refresh_token:value.refresh})
     });
     if (revision!==generation) throw new Error("Sync connection changed.");
-    if (!response.ok) throw new Error("Firebase session expired. Reconnect in Settings.");
+    if (!response.ok) {
+      if (response.status===400 || response.status===401) throw new Error("Google sign-in expired. Disconnect and reconnect in Settings.");
+      throw new Error("Google sign-in could not be refreshed ("+response.status+").");
+    }
     const payload=await response.json();
     if (revision!==generation) throw new Error("Sync connection changed.");
     token=payload.id_token;
@@ -93,7 +96,7 @@ export function createSync({encrypt,decrypt,branch="household-ledger-2027",syncK
       const response=await request(url,{headers:{"X-Firebase-ETag":"true"}});
       if (!response.ok) {
         if (response.status===401) token=null;
-        throw new Error("The shared changes could not be read.");
+        throw new Error("The shared changes could not be read ("+response.status+").");
       }
       const etag=response.headers.get("etag");
       const envelope=await response.json();
@@ -109,7 +112,7 @@ export function createSync({encrypt,decrypt,branch="household-ledger-2027",syncK
         method:"PUT",headers:{"Content-Type":"application/json","If-Match":etag},body:JSON.stringify(payload)
       });
       if (written.ok) return merged;
-      if (written.status!==412) throw new Error("The shared changes could not be updated.");
+      if (written.status!==412) throw new Error("Firebase could not save the shared changes ("+written.status+").");
     }
     throw new Error("Sync is busy. Retrying shortly.");
   }
